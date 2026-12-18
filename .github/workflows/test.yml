@@ -1,0 +1,65 @@
+name: Test
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, edited, labeled]
+permissions:
+  contents: read
+jobs:
+  test-shard:
+    name: test shard (${{ matrix.python-version }}, ${{ matrix.shard }}/2)
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.event.pull_request.draft == false &&
+       contains(github.event.pull_request.labels.*.name, 'merge-gate') &&
+       (github.event.action != 'edited' || github.event.changes.base != null) &&
+       (github.event.action != 'labeled' || github.event.label.name == 'merge-gate'))
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.13", "3.14"]
+        shard: [1, 2]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Slow enough to observe
+        run: sleep 45
+      - name: Pytest
+        run: |
+          python3 -m pip install -q pytest
+          if [ -f SKIP_SHARD ] && [ "${{ matrix.shard }}" = "2" ]; then exit 0; fi
+          python3 -m pytest -q tests
+          echo ok > passed.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: shard-${{ matrix.python-version }}-${{ matrix.shard }}
+          path: passed.txt
+          if-no-files-found: ignore
+  test:
+    name: test (${{ matrix.python-version }})
+    needs: test-shard
+    if: >-
+      !cancelled() &&
+      (github.event_name != 'pull_request' ||
+       (github.event.pull_request.draft == false &&
+        contains(github.event.pull_request.labels.*.name, 'merge-gate') &&
+        (github.event.action != 'edited' || github.event.changes.base != null) &&
+        (github.event.action != 'labeled' || github.event.label.name == 'merge-gate')))
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.13", "3.14"]
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: shard-${{ matrix.python-version }}-*
+          path: shards
+      - name: Every shard passed
+        env:
+          SHARDS_RESULT: ${{ needs.test-shard.result }}
+        run: |
+          [ "$SHARDS_RESULT" = success ] || { echo "shards: $SHARDS_RESULT"; exit 1; }
+          n=$(find shards -name passed.txt | wc -l)
+          [ "$n" -eq 2 ] || { echo "only $n shard reports"; exit 1; }
