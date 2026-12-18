@@ -6,6 +6,9 @@ on:
     types: [opened, synchronize, reopened, ready_for_review, edited, labeled]
 permissions:
   contents: read
+concurrency:
+  group: test-${{ github.event.pull_request.number || 'push' }}-${{ github.event.pull_request.head.sha || github.sha }}
+  cancel-in-progress: false
 jobs:
   # run: this event asks for the full matrix. carry: it does not, but a full
   # run on this exact head already passed, so its evidence is checked again.
@@ -18,6 +21,9 @@ jobs:
       mode: ${{ steps.mode.outputs.mode }}
       run_id: ${{ steps.mode.outputs.run_id }}
     steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts/ci
       - id: mode
         env:
           GH_TOKEN: ${{ github.token }}
@@ -28,23 +34,13 @@ jobs:
              (github.event.action != 'edited' || github.event.changes.base != null) &&
              (github.event.action != 'labeled' || github.event.label.name == 'merge-gate')) }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-          DRAFT: ${{ github.event.pull_request.draft || false }}
+          DRAFT: ${{ github.event.pull_request.draft == true }}
+          PR: ${{ github.event.pull_request.number }}
+          RETARGET: ${{ github.event.action == 'edited' && github.event.changes.base != null }}
         run: |
-          set -euo pipefail
-          if [ "$GATE" = true ]; then echo mode=run >> "$GITHUB_OUTPUT"; exit 0; fi
-          run_id=""
-          if [ "$DRAFT" != true ]; then
-            for id in $(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/test.yml/runs?head_sha=$HEAD_SHA&event=pull_request&status=success&per_page=50" --jq '.workflow_runs[].id'); do
-              ok=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs?per_page=100" --jq '[.jobs[]|select(.name|startswith("test shard (3."))|.conclusion]|(length > 0 and all(. == "success"))')
-              if [ "$ok" = true ]; then run_id=$id; break; fi
-            done
-          fi
-          if [ -n "$run_id" ]; then
-            echo "mode=carry" >> "$GITHUB_OUTPUT"; echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
-            echo "carry: full run $run_id passed on $HEAD_SHA"
-          else
-            echo mode=none >> "$GITHUB_OUTPUT"; echo "none: no full run on $HEAD_SHA"
-          fi
+          pr=(); if [ -n "$PR" ]; then pr=(--pr "$PR"); fi
+          python3 scripts/ci/gate_mode.py --head "$HEAD_SHA" --gate "$GATE" --draft "$DRAFT" \
+            --retarget "$RETARGET" --this-run "$GITHUB_RUN_ID" "${pr[@]}"
   test-shard:
     name: test shard (${{ matrix.python-version }}, ${{ matrix.shard }}/2)
     needs: decide
@@ -67,7 +63,7 @@ jobs:
           echo "${{ github.event.pull_request.head.sha || github.sha }}" > passed.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: shard-${{ matrix.python-version }}-${{ matrix.shard }}
+          name: test-shard-${{ matrix.python-version }}-${{ matrix.shard }}
           path: passed.txt
           if-no-files-found: ignore
   test:
@@ -86,7 +82,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          pattern: shard-${{ matrix.python-version }}-*
+          pattern: test-shard-${{ matrix.python-version }}-*
           path: shards
           run-id: ${{ needs.decide.outputs.mode == 'carry' && needs.decide.outputs.run_id || github.run_id }}
           github-token: ${{ github.token }}
