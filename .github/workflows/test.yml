@@ -7,14 +7,48 @@ on:
 permissions:
   contents: read
 jobs:
+  # run: this event asks for the full matrix. carry: it does not, but a full
+  # run on this exact head already passed, so its evidence is checked again.
+  # none: neither; the required checks stay absent (pending).
+  decide:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    outputs:
+      mode: ${{ steps.mode.outputs.mode }}
+      run_id: ${{ steps.mode.outputs.run_id }}
+    steps:
+      - id: mode
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GATE: >-
+            ${{ github.event_name != 'pull_request' ||
+            (github.event.pull_request.draft == false &&
+             contains(github.event.pull_request.labels.*.name, 'merge-gate') &&
+             (github.event.action != 'edited' || github.event.changes.base != null) &&
+             (github.event.action != 'labeled' || github.event.label.name == 'merge-gate')) }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          DRAFT: ${{ github.event.pull_request.draft || false }}
+        run: |
+          set -euo pipefail
+          if [ "$GATE" = true ]; then echo mode=run >> "$GITHUB_OUTPUT"; exit 0; fi
+          run_id=""
+          if [ "$DRAFT" != true ]; then
+            for id in $(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/test.yml/runs?head_sha=$HEAD_SHA&event=pull_request&status=success&per_page=50" --jq '.workflow_runs[].id'); do
+              ok=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs?per_page=100" --jq '[.jobs[]|select(.name|startswith("test shard (3."))|.conclusion]|(length > 0 and all(. == "success"))')
+              if [ "$ok" = true ]; then run_id=$id; break; fi
+            done
+          fi
+          if [ -n "$run_id" ]; then
+            echo "mode=carry" >> "$GITHUB_OUTPUT"; echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
+            echo "carry: full run $run_id passed on $HEAD_SHA"
+          else
+            echo mode=none >> "$GITHUB_OUTPUT"; echo "none: no full run on $HEAD_SHA"
+          fi
   test-shard:
     name: test shard (${{ matrix.python-version }}, ${{ matrix.shard }}/2)
-    if: >-
-      github.event_name != 'pull_request' ||
-      (github.event.pull_request.draft == false &&
-       contains(github.event.pull_request.labels.*.name, 'merge-gate') &&
-       (github.event.action != 'edited' || github.event.changes.base != null) &&
-       (github.event.action != 'labeled' || github.event.label.name == 'merge-gate'))
+    needs: decide
+    if: needs.decide.outputs.mode == 'run'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -30,7 +64,7 @@ jobs:
           python3 -m pip install -q pytest
           if [ -f SKIP_SHARD ] && [ "${{ matrix.shard }}" = "2" ]; then exit 0; fi
           python3 -m pytest -q tests
-          echo ok > passed.txt
+          echo "${{ github.event.pull_request.head.sha || github.sha }}" > passed.txt
       - uses: actions/upload-artifact@v4
         with:
           name: shard-${{ matrix.python-version }}-${{ matrix.shard }}
@@ -38,15 +72,13 @@ jobs:
           if-no-files-found: ignore
   test:
     name: test (${{ matrix.python-version }})
-    needs: test-shard
+    needs: [decide, test-shard]
     if: >-
-      !cancelled() &&
-      (github.event_name != 'pull_request' ||
-       (github.event.pull_request.draft == false &&
-        contains(github.event.pull_request.labels.*.name, 'merge-gate') &&
-        (github.event.action != 'edited' || github.event.changes.base != null) &&
-        (github.event.action != 'labeled' || github.event.label.name == 'merge-gate')))
+      !cancelled() && needs.decide.result == 'success' &&
+      (needs.decide.outputs.mode == 'run' || needs.decide.outputs.mode == 'carry')
     runs-on: ubuntu-latest
+    permissions:
+      actions: read
     strategy:
       fail-fast: false
       matrix:
@@ -56,10 +88,20 @@ jobs:
         with:
           pattern: shard-${{ matrix.python-version }}-*
           path: shards
-      - name: Every shard passed
+          run-id: ${{ needs.decide.outputs.mode == 'carry' && needs.decide.outputs.run_id || github.run_id }}
+          github-token: ${{ github.token }}
+      - name: Every shard passed on this head
         env:
+          MODE: ${{ needs.decide.outputs.mode }}
           SHARDS_RESULT: ${{ needs.test-shard.result }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
-          [ "$SHARDS_RESULT" = success ] || { echo "shards: $SHARDS_RESULT"; exit 1; }
+          if [ "$MODE" = run ]; then
+            [ "$SHARDS_RESULT" = success ] || { echo "shards: $SHARDS_RESULT"; exit 1; }
+          fi
           n=$(find shards -name passed.txt | wc -l)
           [ "$n" -eq 2 ] || { echo "only $n shard reports"; exit 1; }
+          for f in $(find shards -name passed.txt); do
+            [ "$(cat "$f")" = "$HEAD_SHA" ] || { echo "$f is for $(cat "$f"), not $HEAD_SHA"; exit 1; }
+          done
+          echo "mode=$MODE: 2 shard reports for $HEAD_SHA"
