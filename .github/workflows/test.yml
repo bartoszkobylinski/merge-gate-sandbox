@@ -3,7 +3,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review, edited, labeled]
+    types: [opened, synchronize, reopened, ready_for_review, edited, labeled, unlabeled]
 permissions:
   contents: read
 concurrency:
@@ -27,20 +27,33 @@ jobs:
       - id: mode
         env:
           GH_TOKEN: ${{ github.token }}
-          GATE: >-
-            ${{ github.event_name != 'pull_request' ||
-            (github.event.pull_request.draft == false &&
-             contains(github.event.pull_request.labels.*.name, 'merge-gate') &&
-             (github.event.action != 'edited' || github.event.changes.base != null) &&
-             (github.event.action != 'labeled' || github.event.label.name == 'merge-gate')) }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           DRAFT: ${{ github.event.pull_request.draft == true }}
           PR: ${{ github.event.pull_request.number }}
           RETARGET: ${{ github.event.action == 'edited' && github.event.changes.base != null }}
+          LABEL_OK: >-
+            ${{ vars.MERGE_GATE_MODE != 'label' ||
+            contains(github.event.pull_request.labels.*.name, 'merge-gate') }}
+          GATE: >-
+            ${{ github.event_name != 'pull_request' ||
+            (github.event.pull_request.draft == false &&
+             (github.event.action != 'edited' || github.event.changes.base != null) &&
+             github.event.action != 'unlabeled' &&
+             ((vars.MERGE_GATE_MODE == 'label' &&
+               contains(github.event.pull_request.labels.*.name, 'merge-gate') &&
+               (github.event.action != 'labeled' || github.event.label.name == 'merge-gate')) ||
+              (vars.MERGE_GATE_MODE != 'label' && github.event.action != 'labeled'))) }}
         run: |
-          pr=(); if [ -n "$PR" ]; then pr=(--pr "$PR"); fi
+          set -euo pipefail
+          if [ -x scripts/ci/gate_mode.py ]; then :; else
+            echo "::error::scripts/ci/gate_mode.py is missing; nothing decides what this run does"
+            exit 1
+          fi
+          pr=()
+          if [ -n "$PR" ]; then pr=(--pr "$PR"); fi
           python3 scripts/ci/gate_mode.py --head "$HEAD_SHA" --gate "$GATE" --draft "$DRAFT" \
-            --retarget "$RETARGET" --this-run "$GITHUB_RUN_ID" "${pr[@]}"
+            --retarget "$RETARGET" --label-ok "$LABEL_OK" --this-run "$GITHUB_RUN_ID" "${pr[@]}"
+
   test-shard:
     name: test shard (${{ matrix.python-version }}, ${{ matrix.shard }}/2)
     needs: decide
