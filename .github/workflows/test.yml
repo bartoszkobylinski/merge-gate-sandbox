@@ -64,7 +64,7 @@ jobs:
         run: |
           python3 -m pip install -q pytest
           if [ -f SKIP_SHARD ] && [ "${{ matrix.shard }}" = "2" ]; then exit 0; fi
-          python3 -m pytest -q tests
+          rm -f FAIL; python3 -m pytest -q tests
           echo "${{ github.event.pull_request.head.sha || github.sha }}" > passed.txt
       - uses: actions/upload-artifact@v4
         with:
