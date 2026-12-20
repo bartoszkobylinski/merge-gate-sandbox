@@ -4,14 +4,148 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
+concurrency:
+  group: ${{ github.event_name == 'push' && format('main-{0}', github.sha) || format('pr-{0}', github.event.pull_request.number) }}
+  cancel-in-progress: ${{ github.event.pull_request.draft == true }}
 permissions:
   contents: read
 jobs:
   fast-ci:
     runs-on: ubuntu-latest
     steps:
-      - run: echo fast
+      - uses: actions/checkout@v4
+      - run: if [ -f FASTCI_FAIL ]; then exit 1; fi
   mutation:
     runs-on: ubuntu-latest
     steps:
       - run: echo stub
+  # Stand-in for codex-author: one round per PR, on opened or ready_for_review of a
+  # non-draft PR. CODEX_COMMIT in the tree means the round hands a commit to push.
+  codex-author:
+    if: github.event_name == 'pull_request' && github.event.pull_request.draft == false && (github.event.action == 'opened' || github.event.action == 'ready_for_review')
+    runs-on: ubuntu-latest
+    outputs:
+      commit: ${{ steps.r.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: r
+        run: if [ -f CODEX_COMMIT ]; then echo commit=true >> "$GITHUB_OUTPUT"; else echo commit=false >> "$GITHUB_OUTPUT"; fi
+  # Stand-in for codex-tests: CODEX_BLOCK in the tree is a blocking verdict.
+  codex-tests:
+    needs: [codex-author]
+    if: ${{ !cancelled() && needs.codex-author.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    outputs:
+      commit: ${{ needs.codex-author.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: if [ -f CODEX_BLOCK ]; then echo "blocking verdict"; exit 1; fi
+  ready:
+    needs: [fast-ci, codex-tests]
+    if: >-
+      !cancelled() &&
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.draft == false &&
+      needs.fast-ci.result == 'success' &&
+      (needs.codex-tests.result == 'success' || needs.codex-tests.result == 'skipped') &&
+      needs.codex-tests.outputs.commit != 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo ready
+  decide:
+    needs: [ready]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      mode: ${{ steps.mode.outputs.mode }}
+      run_id: ${{ steps.mode.outputs.run_id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: scripts/ci
+          persist-credentials: false
+
+      - name: Run the matrix on this head or not
+        id: mode
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          DRAFT: ${{ github.event.pull_request.draft == true }}
+          PR: ${{ github.event.pull_request.number }}
+          READY: ${{ needs.ready.result }}
+          MERGE_GATE_MODE: ${{ vars.MERGE_GATE_MODE }}
+        run: |
+          set -euo pipefail
+          if [ -x scripts/ci/gate_mode.py ]; then :; else
+            echo "::error::scripts/ci/gate_mode.py is missing; nothing decides whether the matrix runs"
+            exit 1
+          fi
+          pr=()
+          if [ -n "$PR" ]; then pr=(--pr "$PR"); fi
+          python3 scripts/ci/gate_mode.py --head "$HEAD_SHA" --gate false --draft "$DRAFT" \
+            --pipeline-ready "$READY" --merge-gate-mode "$MERGE_GATE_MODE" "${pr[@]}"
+
+  test-shard:
+    name: test shard (${{ matrix.python-version }}, ${{ matrix.shard }}/2)
+    needs: decide
+    if: needs.decide.outputs.mode == 'run'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.13", "3.14"]
+        shard: [1, 2]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Slow enough to observe
+        run: sleep 45
+      - name: Pytest
+        run: |
+          python3 -m pip install -q pytest
+          if [ -f SKIP_SHARD ] && [ "${{ matrix.shard }}" = "2" ]; then exit 0; fi
+          python3 -m pytest -q tests
+          echo "${{ github.event.pull_request.head.sha || github.sha }}" > passed.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: test-shard-${{ matrix.python-version }}-${{ matrix.shard }}
+          path: passed.txt
+          if-no-files-found: ignore
+  test:
+    name: test (${{ matrix.python-version }})
+    needs: [decide, test-shard]
+    if: >-
+      !cancelled() && needs.decide.result == 'success' &&
+      (needs.decide.outputs.mode == 'run' || needs.decide.outputs.mode == 'carry')
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.13", "3.14"]
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: test-shard-${{ matrix.python-version }}-*
+          path: shards
+          run-id: ${{ needs.decide.outputs.mode == 'carry' && needs.decide.outputs.run_id || github.run_id }}
+          github-token: ${{ github.token }}
+      - name: Every shard passed on this head
+        env:
+          MODE: ${{ needs.decide.outputs.mode }}
+          SHARDS_RESULT: ${{ needs.test-shard.result }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          if [ "$MODE" = run ]; then
+            [ "$SHARDS_RESULT" = success ] || { echo "shards: $SHARDS_RESULT"; exit 1; }
+          fi
+          n=$(find shards -name passed.txt | wc -l)
+          [ "$n" -eq 2 ] || { echo "only $n shard reports"; exit 1; }
+          for f in $(find shards -name passed.txt); do
+            [ "$(cat "$f")" = "$HEAD_SHA" ] || { echo "$f is for $(cat "$f"), not $HEAD_SHA"; exit 1; }
+          done
+          echo "mode=$MODE: 2 shard reports for $HEAD_SHA"
