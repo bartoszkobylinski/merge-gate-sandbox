@@ -1,0 +1,26 @@
+name: Orchestrate
+on:
+  workflow_dispatch:
+    inputs:
+      pr:
+        required: true
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+  actions: write
+jobs:
+  go:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      PR: ${{ inputs.pr }}
+    steps:
+      - name: Add a label with GITHUB_TOKEN
+        run: gh pr edit "$PR" --add-label other
+      - name: Dispatch Test on the PR head with GITHUB_TOKEN
+        run: |
+          ref=$(gh pr view "$PR" --json headRefName --jq .headRefName)
+          head=$(gh pr view "$PR" --json headRefOid --jq .headRefOid)
+          gh workflow run test.yml --ref "$ref" -f head="$head"
