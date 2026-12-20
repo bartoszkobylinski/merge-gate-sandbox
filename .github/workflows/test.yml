@@ -1,51 +1,105 @@
 name: Test
+
+# The full suite (unit, integration, property) on every supported interpreter:
+# the merge gate's authority on test results and, on 3.12, on coverage.
+#
+# One hosted runner has 4 cores and the suite is ~55 CPU-minutes, so each
+# interpreter's suite is split by file across `test-shard` jobs
+# (scripts/ci/suite_shards.py). `test (3.x)` -- the check the ruleset requires
+# by name -- passes only when every shard of that interpreter passed and the
+# shards together ran exactly the tests a full collection holds: a shard that
+# never ran, ran less than its share, or was cancelled leaves its interpreter's
+# check red. Measurements and the decision record: docs/ci-performance.md.
+
 on:
   push:
     branches: [main]
-  workflow_dispatch:
-    inputs:
-      head:
-        description: the PR head this run validates
-        required: true
+  # Any base, not only main (issue #572): a stacked PR's base is a feature
+  # branch, and the retarget to main when that base merges fires only `edited`.
+  # A main-only filter left the ruleset-required `test (3.x)` checks missing on
+  # the head SHA, so the PR stayed BLOCKED until closed and reopened.
+  # ready_for_review: a draft runs fast-ci only (tiered CI, owner decision
+  # 2026-11-11); marking it ready runs this workflow on the head SHA.
+  # edited: a base change (a retarget, a stacked PR whose base merged) changes
+  # the merge the checks stand for, so the suite runs again on it; any other
+  # edit (title, body) does not run it (`decide`, below). The independent
+  # test author asked for this on #1158.
+  # labeled: the `merge-gate` label is a manual fallback (docs/ci-performance.md
+  # §25): it asks this workflow for the full matrix on the PR's merge. Any other
+  # label runs nothing new.
+  # With MERGE_GATE_MODE = auto (or label, its older name), a PR's matrix is the
+  # PR Pipeline's, after `ready` (E9): this workflow then runs it on a PR only
+  # for a retarget or the fallback label, and carries on any other event.
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review, edited, labeled]
+
 permissions:
   contents: read
+
+# Runs on one PR head queue instead of overlapping: an event that arrives while
+# the matrix runs (a body edit, a label) then decides after it, and carries its
+# result instead of hiding the run in flight (#1360). Never cancels a run in
+# progress; on a push the group is the commit, so nothing ever waits.
 concurrency:
   group: test-${{ github.event.pull_request.number || 'push' }}-${{ github.event.pull_request.head.sha || github.sha }}
   cancel-in-progress: false
+
 jobs:
-  # run: this event asks for the full matrix. carry: it does not, but a full
-  # run on this exact head already passed, so its evidence is checked again.
-  # none: neither; the required checks stay absent (pending).
+  # What this event does (scripts/ci/gate_mode.py):
+  # - run: the full matrix (every push to main; on a PR, the gate below);
+  # - carry: no run is asked for, but a Test run on this exact head already
+  #   passed every shard; `test (3.x)` checks that run's evidence again. The
+  #   ruleset reads the newest Test run on a head, and one with no
+  #   `test (3.x)` hid the older green one (#1360, a body edit after a push);
+  # - none: the required checks stay absent, so the PR stays blocked.
+  # The gate, by MERGE_GATE_MODE:
+  # - auto or label (E9): a retarget (a base change) or the `merge-gate` label
+  #   being added, on a PR that is not a draft. Every other PR event carries.
+  # - unset or anything else: today's triggers, not a draft and not an edit that
+  #   leaves the base alone, and no label event.
   decide:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
+      contents: read
       actions: read
     outputs:
       mode: ${{ steps.mode.outputs.mode }}
       run_id: ${{ steps.mode.outputs.run_id }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: scripts/ci
-      - id: mode
+          persist-credentials: false
+
+      - name: Run, carry or none
+        id: mode
         env:
           GH_TOKEN: ${{ github.token }}
-          GATE: >-
-            ${{ github.event_name == 'workflow_dispatch' || github.event_name != 'pull_request' ||
-            (github.event.pull_request.draft == false &&
-             contains(github.event.pull_request.labels.*.name, 'merge-gate') &&
-             (github.event.action != 'edited' || github.event.changes.base != null) &&
-             (github.event.action != 'labeled' || github.event.label.name == 'merge-gate')) }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           DRAFT: ${{ github.event.pull_request.draft == true }}
           PR: ${{ github.event.pull_request.number }}
           RETARGET: ${{ github.event.action == 'edited' && github.event.changes.base != null }}
+          GATE: >-
+            ${{ github.event_name != 'pull_request' ||
+            (github.event.pull_request.draft == false &&
+             (((vars.MERGE_GATE_MODE == 'auto' || vars.MERGE_GATE_MODE == 'label') &&
+               ((github.event.action == 'edited' && github.event.changes.base != null) ||
+                (github.event.action == 'labeled' && github.event.label.name == 'merge-gate'))) ||
+              (vars.MERGE_GATE_MODE != 'auto' && vars.MERGE_GATE_MODE != 'label' &&
+               (github.event.action != 'edited' || github.event.changes.base != null) &&
+               github.event.action != 'labeled'))) }}
         run: |
-          pr=(); if [ -n "$PR" ]; then pr=(--pr "$PR"); fi
+          set -euo pipefail
+          if [ -x scripts/ci/gate_mode.py ]; then :; else
+            echo "::error::scripts/ci/gate_mode.py is missing; nothing decides what this run does"
+            exit 1
+          fi
+          pr=()
+          if [ -n "$PR" ]; then pr=(--pr "$PR"); fi
           python3 scripts/ci/gate_mode.py --head "$HEAD_SHA" --gate "$GATE" --draft "$DRAFT" \
             --retarget "$RETARGET" --this-run "$GITHUB_RUN_ID" "${pr[@]}"
+
   test-shard:
     name: test shard (${{ matrix.python-version }}, ${{ matrix.shard }}/2)
     needs: decide
