@@ -92,7 +92,7 @@ jobs:
   test-shard:
     name: test shard (${{ matrix.python-version }}, ${{ matrix.shard }}/2)
     needs: decide
-    if: needs.decide.outputs.mode == 'run'
+    if: ${{ !cancelled() && needs.decide.outputs.mode == 'run' }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -118,8 +118,9 @@ jobs:
     name: test (${{ matrix.python-version }})
     needs: [decide, test-shard]
     if: >-
-      !cancelled() && needs.decide.result == 'success' &&
-      (needs.decide.outputs.mode == 'run' || needs.decide.outputs.mode == 'carry')
+      !cancelled() &&
+      (needs.decide.result != 'success' ||
+       needs.decide.outputs.mode == 'run' || needs.decide.outputs.mode == 'carry')
     runs-on: ubuntu-latest
     permissions:
       actions: read
@@ -139,7 +140,9 @@ jobs:
           MODE: ${{ needs.decide.outputs.mode }}
           SHARDS_RESULT: ${{ needs.test-shard.result }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          DECIDE_RESULT: ${{ needs.decide.result }}
         run: |
+          [ "$DECIDE_RESULT" = success ] || { echo "decide ended $DECIDE_RESULT"; exit 1; }
           if [ "$MODE" = run ]; then
             [ "$SHARDS_RESULT" = success ] || { echo "shards: $SHARDS_RESULT"; exit 1; }
           fi
