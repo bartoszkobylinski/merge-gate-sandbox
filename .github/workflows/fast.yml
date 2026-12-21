@@ -86,7 +86,7 @@ jobs:
           fi
           pr=()
           if [ -n "$PR" ]; then pr=(--pr "$PR"); fi
-          echo "mode=none" >> "$GITHUB_OUTPUT"; echo "run_id=" >> "$GITHUB_OUTPUT"; true --head "$HEAD_SHA" --gate false --draft "$DRAFT" \
+          python3 scripts/ci/gate_mode.py --head "$HEAD_SHA" --gate false --draft "$DRAFT" \
             --pipeline-ready "$READY" --merge-gate-mode "$MERGE_GATE_MODE" "${pr[@]}"
 
   test-shard:
