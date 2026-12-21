@@ -26,7 +26,7 @@
    "errors": 0,
    "fallback_label": false,
    "merged_as": null,
-   "note": "behind main at f8a06c38: refresh; refreshed from f8a06c38",
+   "note": "test (3.12) not completed on fcfe3285",
    "outages": 0,
    "pr": 73,
    "refreshed_from": [
@@ -34,9 +34,11 @@
    ],
    "refreshes": 1,
    "status": "validating",
-   "verified_heads": [],
-   "waiting_head": "f8a06c38a71a9ff967e82ee15352b29693aea8d8",
-   "waiting_since": "2026-12-21T12:55:47Z"
+   "verified_heads": [
+    "fcfe328572bb079ff89ed93f927258aa7341b6b6"
+   ],
+   "waiting_head": "fcfe328572bb079ff89ed93f927258aa7341b6b6",
+   "waiting_since": "2026-12-21T12:56:16Z"
   },
   {
    "after": null,
@@ -65,6 +67,7 @@
   "2026-12-21T12:55:19Z #73 authorised under auth-c9ddec70b8c9 at f8a06c38",
   "2026-12-21T12:55:19Z #74 authorised under auth-c9ddec70b8c9 at 9d197630",
   "2026-12-21T12:55:41Z #73 acting: refresh",
-  "2026-12-21T12:55:47Z #73 validating: behind main at f8a06c38: refresh; refreshed from f8a06c38"
+  "2026-12-21T12:55:47Z #73 validating: behind main at f8a06c38: refresh; refreshed from f8a06c38",
+  "2026-12-21T12:56:16Z #73 validating: test (3.12) not completed on fcfe3285"
  ]
 }
