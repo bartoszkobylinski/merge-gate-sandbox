@@ -48,15 +48,15 @@
    "errors": 0,
    "fallback_label": false,
    "merged_as": null,
-   "note": "",
+   "note": "438ee6d8 is not a merge of main: needs re-authorisation",
    "outages": 0,
    "pr": 74,
    "refreshed_from": [],
    "refreshes": 0,
-   "status": "queued",
+   "status": "blocked",
    "verified_heads": [],
-   "waiting_head": null,
-   "waiting_since": null
+   "waiting_head": "438ee6d8e7ac04481e251c46a9a04d81902acbe9",
+   "waiting_since": "2026-12-21T12:58:59Z"
   }
  ],
  "lease": {
@@ -74,6 +74,7 @@
   "2026-12-21T12:57:39Z #73 validating: test (3.12) not completed on fcfe3285",
   "2026-12-21T12:58:07Z #73 validating: test (3.12) not completed on fcfe3285",
   "2026-12-21T12:58:34Z #73 acting: merge",
-  "2026-12-21T12:58:46Z #73 merged: every required check and ready passed on fcfe3285; merged fcfe3285 as 44a1879add7426eb8a2c49d1bba0b17332e80d62"
+  "2026-12-21T12:58:46Z #73 merged: every required check and ready passed on fcfe3285; merged fcfe3285 as 44a1879add7426eb8a2c49d1bba0b17332e80d62",
+  "2026-12-21T12:58:59Z #74 blocked: 438ee6d8 is not a merge of main: needs re-authorisation"
  ]
 }
